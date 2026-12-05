@@ -5,11 +5,15 @@
 [СПб ЗИП ЦЭ2727А](https://github.com/latonita/esphome-ce2727a-meter) •
 [Ленэлектро ЛЕ-2](https://github.com/latonita/esphome-le2-meter) •
 [Пульсар-М](https://github.com/latonita/esphome-pulsar-m) •
-[Энергомера BLE](https://github.com/latonita/esphome-energomera-ble)
+[Энергомера BLE](https://github.com/latonita/esphome-energomera-ble) •
+[Нартис RF433](https://github.com/latonita/esphome-nartis-rf-meter) •
+[Нартис RF433-2](https://github.com/latonita/esphome-nartis-rf-2-meter) •
+[Мост UART↔RF433-2](https://github.com/latonita/esphome-uart-nartis-rf) •
+[Nordic UART (BLE NUS)](https://github.com/latonita/esphome-nordic-uart-ble) •
 
 
 # esphome-energomera-ble
-Подключение EspHome к приборам учета (счетчикам) электроэнергии Энергомера CE208 C4 / CE308 C36 по протоколу Bluetooth Low Energey "BLE". Для работы требуется модуль esp32 с поддержкой BLE, т.е. esp32c2 или esp32s2 точно не подойдут.
+Подключение EspHome к приборам учета (счетчикам) электроэнергии Энергомера CE208 C4 / CE308 C36 по протоколу Bluetooth Low Energey "BLE". Для работы требуется модуль esp32 с поддержкой BLE (т.е. esp32c2 или esp32s2 точно не подойдут).
 
 # Настройка подключения
 Для подключения к электросчетчику необходимо указать:
@@ -17,7 +21,7 @@
  - PIN код - либо в паспорте("BLE-пароль радиоинтерфейса"), либо в индикаторного устройства CE901 (пин код виден при недоступности прибора)
 ![Формуляр](images/pin-code.jpg)
 
-Необходимо подключить стандартные компоненты `esp32_ble_tracker` и `ble_client` с с указанными настройками.
+Необходимо подключить стандартные компоненты `esp32_ble`, `esp32_ble_tracker` и `ble_client` с указанными настройками. Требуется ESPHome 2026.11 или новее.
 
 ```yaml
 ...
@@ -26,11 +30,13 @@ external_components:
     refresh: 0s
     components: [energomera_ble]
 
+esp32_ble:
+  max_connections: 1
+
 esp32_ble_tracker:
   scan_parameters: 
     active: false       # можно включить для первичного поиска счетчика
     continuous: false   # постоянный поиск не нужен
-  max_connections: 1
 
 ble_client:
 - id: ce308_ble
@@ -43,6 +49,7 @@ energomera_ble:
   ble_client_id: ce308_ble
   pin: 123456           # из паспорта или из индикаторного устройства CE901
   update_interval: 60s  # при опросе большого количества сенсоров можем не успеть за 60с, увеличьте до 2мин
+  signal_strength: Signal strength
 ...
 ```
 
@@ -66,12 +73,13 @@ sensor/text_sensor:
 Примеры запросов и ответов от счетчика:
 |  Запрос | Ответ счетчика | Индекс | Суб-индекс | Результат | Комментарий |
 |--|--|--|--|--|--|
-| `VOLTA()` | `VOLTA(228.93)`| не указан | не указан | 228.93 | Однофазный ПУ |
-| `VOLTA()` | `VOLTA(213.441)(237.273)(197.621)` | не указан | не указан | 213.441 | Трехфазный ПУ|
+| `VOLTA()` | `VOLTA(228.93)`| не указан | не указан | 228.93 | 1-Ф |
+| `VOLTA()` | `VOLTA(213.441)(237.273)(197.621)` | не указан | не указан | 213.441 | 3-Ф|
 | `VOLTA()` | `VOLTA(213.441)(237.273)(197.621)` | 1 | не указан |  213.441 | -"- |
 | `VOLTA()` | `VOLTA(213.441)(237.273)(197.621)` | 2 | не указан | 237.273 | -"- |
-| `EMD01(0.0,1)` | `EMD01(20.08.24,0.45991)(0.41342)` | 1 | 2 | 0.45991 | |
-| `EMD01(0.0,1)` | `EMD01(20.08.24,0.45991)(0.41342)` | 2 | не указан | 0.41342 | |
+| `EMD01(0.0)` | `EMD01(07.10.25,42392.6818)(15279.30968)(16542.03378)(10571.33834)` | 1 | 2 | 42392.6818 | |
+| `EMD01(0.0)` | `EMD01(07.10.25,42392.6818)(15279.30968)(16542.03378)(10571.33834)` | 2 | не указан | 15279.30968 | |
+
 
 Запросы берем из руководств на счетчики. [Документация по командам CE208 и CE308](doc/ce208_ce308_iec_protocol.pdf), взятая с форума поддержки Энергомеры.
 Формат ответов  конкретных команд можно увидеть в логах при включенном `logger: VERBOSE`.
@@ -80,9 +88,18 @@ sensor/text_sensor:
 ```yaml
 sensor:
   - platform: energomera_ble
-    request: EMD01(0.0,1)
+    request: EMD01(0.0)
     index: 1
     sub_index: 2
+    name: Energy Total
+    unit_of_measurement: kWh
+    accuracy_decimals: 0
+    device_class: energy
+    state_class: total_increasing
+
+  - platform: energomera_ble
+    request: EMD01(0.0)
+    index: 2
     name: Energy T1
     unit_of_measurement: kWh
     accuracy_decimals: 0
@@ -90,14 +107,15 @@ sensor:
     state_class: total_increasing
 
   - platform: energomera_ble
-    request: EMD01(0.0,1)
-    index: 2
+    request: EMD01(0.0)
+    index: 3
     name:  Energy T2
     unit_of_measurement: kWh
     accuracy_decimals: 0
     device_class: energy
     state_class: total_increasing
 ```
+
 ### 7.2 Пример. Запрос даты
 Дату счетчик возвращает в формате `н.дд.мм.гг`, где - день недели 0 - воскресенье, 1 понедельник. 
 Пример: `3.13.07.24`.
@@ -146,11 +164,13 @@ wifi:
   password: !secret wifi_password
 
 
+esp32_ble:
+  max_connections: 1
+
 esp32_ble_tracker:
  scan_parameters: 
    active: true
    continuous: False
- max_connections: 1
 
 ble_client:
  - mac_address: "11:22:33:44:55:66"
@@ -161,26 +181,27 @@ energomera_ble:
   id: ce308_meter
   ble_client_id: ce308_ble
   pin: 123456
-  update_interval: 120s
+  update_interval: 60s
+  signal_strength: Signal strength
 
 button:
-  - platform: template
-    name: "Remove bond"
-    on_press:
-      - lambda: id(ce308_meter).remove_bonding();
+  # - platform: template
+  #   name: "Remove bond"
+  #   on_press:
+  #     - lambda: id(ce308_meter).remove_bonding();
       
-  - platform: template
-    name: "Connect"
-    on_press:
-      - lambda: id(ce308_meter).try_connect();
+  # - platform: template
+  #   name: "Connect"
+  #   on_press:
+  #     - lambda: id(ce308_meter).try_connect();
 
-  - platform: safe_mode
-    name: "Restart (Safe Mode)"
+  # - platform: safe_mode
+  #   name: "Restart (Safe Mode)"
 
   - platform: restart
     name: "Restart"
 
-safe_mode:
+#safe_mode:
   
 sensor:
 
@@ -303,23 +324,41 @@ sensor:
   #   state_class: measurement
 
   - platform: energomera_ble
-    request: EMD01(0.0,1)
+    request: EMD01(0.0)
     index: 1
     sub_index: 2
-    name: Energy consumed T1
+    name: Energy Total
     unit_of_measurement: kWh
     accuracy_decimals: 0
     device_class: energy
     state_class: total_increasing
 
   - platform: energomera_ble
-    request: EMD01(0.0,1)
+    request: EMD01(0.0)
     index: 2
-    name:  Energy consumed T2
+    name: Energy T1
     unit_of_measurement: kWh
     accuracy_decimals: 0
     device_class: energy
     state_class: total_increasing
+
+  - platform: energomera_ble
+    request: EMD01(0.0)
+    index: 3
+    name:  Energy T2
+    unit_of_measurement: kWh
+    accuracy_decimals: 0
+    device_class: energy
+    state_class: total_increasing
+
+ #  - platform: energomera_ble
+ #    request: EMD01(0.0)
+ #    index: 4
+ #    name:  Energy T3
+ #    unit_of_measurement: kWh
+ #    accuracy_decimals: 0
+ #    device_class: energy
+ #    state_class: total_increasing
 
   - platform: energomera_ble
     name: Frequency
