@@ -2,6 +2,7 @@
 
 #include "esphome/core/log.h"
 #include "esphome/core/application.h"
+#include "esphome/core/hal.h"
 
 #include <algorithm>
 #include <cctype>
@@ -184,6 +185,38 @@ void EnergomeraBleComponent::sync_device_time() {
 #endif
 
 void EnergomeraBleComponent::loop() {
+  if (this->ota_paused_)
+    return;
+
+  if (this->persistent_connection_) {
+    const uint32_t elapsed =
+        millis() - this->state_started_at_;
+
+    if ((this->state_ == FsmState::STARTING &&
+         elapsed > 30000) ||
+        ((this->state_ == FsmState::SENDING_COMMAND ||
+          this->state_ == FsmState::READING_RESPONSE) &&
+         elapsed > 10000)) {
+      ESP_LOGW(TAG, "BLE operation timeout");
+      SET_STATE(FsmState::ERROR);
+    }
+
+    if (this->state_ == FsmState::ERROR) {
+      this->ble_defer_fn_ = nullptr;
+      this->flags_.notifications_enabled = false;
+      SET_STATE(FsmState::DISCONNECTED);
+      this->parent_->disconnect();
+      return;
+    }
+
+    if (this->state_ == FsmState::DISCONNECTED) {
+      if (this->parent_->state() == espbt::ClientState::IDLE) {
+        SET_STATE(FsmState::IDLE);
+      }
+      return;
+    }
+  }
+
   ValueRefsArray vals;                                 // values from brackets, refs to this->buffers_.in
   char *in_param_ptr = (char *) &this->rx_buffer_[1];  // ref to second byte, first is STX/SOH in R1 requests
 
@@ -201,7 +234,9 @@ void EnergomeraBleComponent::loop() {
       if (this->request_iter == this->sensors_.end()) {
         this->error_states = 0;  // reset error count on successful completion
         SET_STATE(FsmState::PUBLISH);
-        this->parent_->disconnect();
+        if (!this->persistent_connection_) {
+          this->parent_->disconnect();
+        }
         break;
       }
 
@@ -465,7 +500,7 @@ void EnergomeraBleComponent::internal_safeguard_() {
            ble_client_state_to_string(parent_ble_state), error_states, ble_connectings,
            tries_till_reboot_ - error_states);
 
-  if (error_states > tries_till_reboot_) {  // || ble_connectings > tries_till_reboot_) {
+  if (!this->ota_paused_ && error_states > tries_till_reboot_) {  // || ble_connectings > tries_till_reboot_) {
     ESP_LOGE(TAG, "Too many errors or BLE connecting states. Rebooting.");
     ble_connectings = 0;
     error_states = 0;
@@ -490,19 +525,52 @@ void EnergomeraBleComponent::remove_bonding() {
   SET_STATE(FsmState::IDLE);
 }
 
+void EnergomeraBleComponent::pause_for_ota() {
+  ESP_LOGI(TAG, "Pausing meter polling for OTA");
+  this->ota_paused_ = true;
+  this->ble_defer_fn_ = nullptr;
+  this->flags_.raw = 0;
+  SET_STATE(FsmState::IDLE);
+  if (this->parent_ != nullptr)
+    this->parent_->disconnect();
+}
+
+void EnergomeraBleComponent::resume_after_ota() {
+  ESP_LOGI(TAG, "Resuming meter polling after OTA error");
+  this->ota_paused_ = false;
+}
+
 void EnergomeraBleComponent::try_connect() {
+  if (this->ota_paused_)
+    return;
+
   if (this->state_ != FsmState::IDLE) {
     ESP_LOGW(TAG, "Not in IDLE state, can't start data collection. Current state is %s",
              this->state_to_string_(this->state_));
     return;
   }
+  const bool reuse_connection =
+      this->persistent_connection_ &&
+      this->parent_->connected() &&
+      this->flags_.notifications_enabled &&
+      this->ch_handle_tx_ != 0;
+
+  if (this->persistent_connection_ && !reuse_connection &&
+      this->parent_->state() != espbt::ClientState::IDLE) {
+    if (this->parent_->connected())
+      this->parent_->disconnect();
+    return;
+  }
+
   ESP_LOGI(TAG, "Initiating data collection from Energomera BLE device");
 
   SET_STATE(FsmState::STARTING);
 
-  this->ch_handle_tx_ = 0;
-  this->ch_handle_cccd_ = 0;
-  memset(this->ch_handles_rx_, 0, sizeof(this->ch_handles_rx_));
+  if (!reuse_connection) {
+    this->ch_handle_tx_ = 0;
+    this->ch_handle_cccd_ = 0;
+    memset(this->ch_handles_rx_, 0, sizeof(this->ch_handles_rx_));
+  }
   this->tx_fragment_started_ = false;
   this->tx_sequence_counter_ = 0;
   this->tx_ptr_ = nullptr;
@@ -511,6 +579,8 @@ void EnergomeraBleComponent::try_connect() {
   this->rx_fragments_expected_ = 0;
   this->rx_current_fragment_ = 0;
   this->flags_.raw = 0;
+  this->flags_.notifications_enabled = reuse_connection;
+  this->ble_defer_fn_ = nullptr;
 
   for (auto &entry : this->sensors_) {
     entry.second->reset();
@@ -518,6 +588,12 @@ void EnergomeraBleComponent::try_connect() {
 
   this->request_iter = this->sensors_.begin();
   this->sensor_iter = this->sensors_.begin();
+
+  if (reuse_connection) {
+    ESP_LOGI(TAG, "Reusing persistent BLE connection");
+    SET_STATE(FsmState::PREPARING_COMMAND);
+    return;
+  }
 
   esp_ble_gatt_set_local_mtu(DESIRED_MTU);
 
@@ -906,6 +982,8 @@ void EnergomeraBleComponent::gattc_event_handler(esp_gattc_cb_event_t event, esp
       this->rx_fragments_expected_ = 0;
       this->rx_current_fragment_ = 0;
       this->flags_.already_disconnected = true;
+      this->flags_.notifications_enabled = false;
+      this->ble_defer_fn_ = nullptr;
 
       if (this->state_ != FsmState::PUBLISH) {
         SET_STATE(FsmState::IDLE);
@@ -1001,6 +1079,7 @@ const char *EnergomeraBleComponent::state_to_string_(FsmState state) const {
 void EnergomeraBleComponent::set_state_(FsmState state) {
   ESP_LOGV(TAG, "State change: %s -> %s", state_to_string_(this->state_), state_to_string_(state));
   this->state_ = state;
+  this->state_started_at_ = millis();
 }
 
 }  // namespace energomera_ble

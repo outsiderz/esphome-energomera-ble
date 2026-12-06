@@ -46,6 +46,12 @@ class EnergomeraBleComponent : public PollingComponent, public ble_client::BLECl
   void set_tries_till_reboot(uint16_t tries) { this->tries_till_reboot_ = tries; };
   void register_sensor(EnergomeraBleSensorBase *sensor);
 
+  void set_persistent_connection(bool enabled) {
+    this->persistent_connection_ = enabled;
+  }
+
+  void pause_for_ota();
+  void resume_after_ota();
   void try_connect();
   void remove_bonding();
 
@@ -71,6 +77,9 @@ class EnergomeraBleComponent : public PollingComponent, public ble_client::BLECl
     DISCONNECTED
   };
   FsmState state_{FsmState::NOT_INITIALIZED};
+  bool persistent_connection_{false};
+  bool ota_paused_{false};
+  uint32_t state_started_at_{0};
   const char *state_to_string_(FsmState state) const;
   void set_state_(FsmState state);
 
