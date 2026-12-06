@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -323,8 +325,16 @@ uint8_t EnergomeraBleComponent::get_values_from_brackets_(char *line, ValueRefsA
 }
 
 bool char2float(const char *str, float &value) {
-  char *end;
+  if (str == nullptr || *str == '\0')
+    return false;
+
+  char *end = nullptr;
+  errno = 0;
   value = strtof(str, &end);
+
+  if (end == str || errno == ERANGE || !std::isfinite(value))
+    return false;
+
   return *end == '\0' || *end == '*' || *end == '#';
 }
 
@@ -336,14 +346,19 @@ char *EnergomeraBleComponent::get_nth_value_from_csv_(char *line, uint8_t idx) {
   if (idx == 0) {
     return line;
   }
-  char *ptr;
-  ptr = strtok(line, ",");
-  while (ptr != nullptr) {
-    if (idx-- == 1)
-      return ptr;
-    ptr = strtok(nullptr, ",");
+  char *ptr = line;
+  while (--idx > 0) {
+    ptr = strchr(ptr, ',');
+    if (ptr == nullptr)
+      return nullptr;
+    ++ptr;
   }
-  return nullptr;
+
+  char *end = strchr(ptr, ',');
+  if (end != nullptr)
+    *end = '\0';
+
+  return ptr;
 }
 
 bool EnergomeraBleComponent::set_sensor_value_(EnergomeraBleSensorBase *sensor, ValueRefsArray &vals) {
@@ -355,8 +370,16 @@ bool EnergomeraBleComponent::set_sensor_value_(EnergomeraBleSensorBase *sensor, 
     ESP_LOGE(TAG, "Invalid sensor index %u", idx);
     return false;
   }
+  if (vals[idx] == nullptr || vals[idx][0] == '\0')
+    return false;
+
   char str_buffer[128] = {'\0'};
-  strncpy(str_buffer, vals[idx], 128);
+  if (strlen(vals[idx]) >= sizeof(str_buffer)) {
+    ESP_LOGW(TAG, "Sensor response value too long");
+    return false;
+  }
+
+  strncpy(str_buffer, vals[idx], sizeof(str_buffer) - 1);
 
   char *str = str_buffer;
   uint8_t sub_idx = sensor->get_sub_index();
@@ -372,8 +395,7 @@ bool EnergomeraBleComponent::set_sensor_value_(EnergomeraBleSensorBase *sensor, 
                "comma-separated? Also note that sub-index starts "
                "from 1",
                sub_idx);
-      str_buffer[0] = '\0';
-      str = str_buffer;
+      return false;
     }
     ESP_LOGV(TAG, "Setting value using sub-index = %d, extracted sensor value is '%s'", sub_idx, str);
   }

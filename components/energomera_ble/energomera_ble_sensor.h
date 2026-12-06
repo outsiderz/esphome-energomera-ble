@@ -65,7 +65,7 @@ class EnergomeraBleSensorBase {
   std::string function_;
   uint8_t idx_{1};
   uint8_t sub_idx_{0};
-  bool has_value_;
+  bool has_value_{false};
   uint8_t tries_{0};
 };
 
@@ -73,7 +73,10 @@ class EnergomeraBleSensorBase {
 class EnergomeraBleSensor : public EnergomeraBleSensorBase, public sensor::Sensor {
  public:
   SensorType get_type() const override { return SENSOR; }
-  void publish() override { publish_state(value_); }
+  void publish() override {
+    if (this->has_value_)
+      publish_state(value_);
+  }
 
   void set_value(float value) {
     value_ = value;
@@ -82,7 +85,7 @@ class EnergomeraBleSensor : public EnergomeraBleSensorBase, public sensor::Senso
   }
 
  protected:
-  float value_;
+  float value_{0.0f};
 };
 #endif
 
@@ -90,7 +93,10 @@ class EnergomeraBleSensor : public EnergomeraBleSensorBase, public sensor::Senso
 class EnergomeraBleTextSensor : public EnergomeraBleSensorBase, public text_sensor::TextSensor {
  public:
   SensorType get_type() const override { return TEXT_SENSOR; }
-  void publish() override { publish_state(value_); }
+  void publish() override {
+    if (this->has_value_)
+      publish_state(value_);
+  }
 
   void set_value(const char *value) {
     value_ = value;
