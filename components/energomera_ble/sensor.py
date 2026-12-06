@@ -3,6 +3,7 @@ import esphome.config_validation as cv
 from esphome.components import sensor
 from esphome.const import (
     CONF_INDEX,
+    CONF_UPDATE_INTERVAL,
 )
 from . import (
     EnergomeraBle,
@@ -24,6 +25,8 @@ CONFIG_SCHEMA = cv.All(
         {
             cv.GenerateID(CONF_ENERGOMERA_BLE_ID): cv.use_id(EnergomeraBle),
             cv.Required(CONF_REQUEST): cv.All(cv.string, validate_request_format),
+            cv.Optional(CONF_UPDATE_INTERVAL):
+                cv.positive_time_period_milliseconds,
             cv.Optional(CONF_INDEX, default=1): cv.int_range(
                 min=1, max=DEFAULTS_MAX_SENSOR_INDEX
             ),
@@ -45,5 +48,8 @@ async def to_code(config):
 
     cg.add(var.set_index(config[CONF_INDEX]))
     cg.add(var.set_sub_index(config[CONF_SUB_INDEX]))
+
+    if CONF_UPDATE_INTERVAL in config:
+        cg.add(var.set_poll_interval(config[CONF_UPDATE_INTERVAL]))
 
     cg.add(component.register_sensor(var))

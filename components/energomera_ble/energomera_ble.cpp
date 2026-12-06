@@ -150,11 +150,81 @@ void EnergomeraBleComponent::setup() {
     SET_STATE(FsmState::IDLE);
   });
 
+  if (this->scheduled_polling_) {
+    for (const auto &entry : this->sensors_) {
+      uint32_t interval = entry.second->get_poll_interval();
+      if (interval == 0)
+        interval = this->get_update_interval();
+
+      auto &item = this->schedule_[entry.first];
+
+      if (item.interval_ms == 0 || interval < item.interval_ms)
+        item.interval_ms = interval;
+    }
+
+    ESP_LOGI(TAG, "Scheduled polling enabled: %u registers",
+             static_cast<unsigned>(this->schedule_.size()));
+  }
+
   this->internal_safeguard_();
   ESP_LOGI(TAG, "Energomera BLE setup complete.");
 }
 
-void EnergomeraBleComponent::update() { this->try_connect(); }
+void EnergomeraBleComponent::update() {
+  if (this->ota_paused_)
+    return;
+
+  if (this->scheduled_polling_) {
+    if (this->parent_->connected() &&
+        this->flags_.notifications_enabled) {
+      if (this->signal_strength_ != nullptr)
+        this->signal_strength_->publish_state(this->rssi_);
+      return;
+    }
+
+    if (this->state_ != FsmState::IDLE)
+      return;
+  }
+
+  this->try_connect();
+}
+
+bool EnergomeraBleComponent::select_due_request_() {
+  const uint32_t now = millis();
+
+  auto selected = this->schedule_.end();
+  uint32_t best_lateness = 0;
+
+  for (auto it = this->schedule_.begin();
+       it != this->schedule_.end(); ++it) {
+
+    const auto &item = it->second;
+
+    const uint32_t age = now - item.last_attempt_ms;
+
+    if (item.attempted && age < item.interval_ms)
+      continue;
+
+    const uint32_t lateness =
+        item.attempted ? age - item.interval_ms : 0;
+
+    if (selected == this->schedule_.end() ||
+        lateness > best_lateness ||
+        (lateness == best_lateness &&
+         item.interval_ms < selected->second.interval_ms)) {
+
+      selected = it;
+      best_lateness = lateness;
+    }
+  }
+
+  if (selected == this->schedule_.end())
+    return false;
+
+  this->request_iter = this->sensors_.find(selected->first);
+
+  return this->request_iter != this->sensors_.end();
+}
 
 void EnergomeraBleComponent::dump_config() {
   ESP_LOGCONFIG(TAG, "Energomera BLE Component");
@@ -222,6 +292,16 @@ void EnergomeraBleComponent::loop() {
 
   switch (this->state_) {
     case FsmState::IDLE: {
+      if (this->scheduled_polling_ &&
+          this->parent_->connected() &&
+          this->flags_.notifications_enabled &&
+          millis() - this->schedule_last_check_ >= 50) {
+
+        this->schedule_last_check_ = millis();
+
+        if (this->select_due_request_())
+          SET_STATE(FsmState::PREPARING_COMMAND);
+      }
     } break;
 
     case FsmState::STARTING: {
@@ -231,6 +311,13 @@ void EnergomeraBleComponent::loop() {
     } break;
 
     case FsmState::PREPARING_COMMAND: {
+      if (this->scheduled_polling_) {
+        if (!this->select_due_request_()) {
+          SET_STATE(FsmState::IDLE);
+          break;
+        }
+      }
+
       if (this->request_iter == this->sensors_.end()) {
         this->error_states = 0;  // reset error count on successful completion
         SET_STATE(FsmState::PUBLISH);
@@ -248,6 +335,13 @@ void EnergomeraBleComponent::loop() {
       this->flags_.rx_reply = false;
 
       auto req = this->request_iter->first;
+
+      if (this->scheduled_polling_) {
+        auto &item = this->schedule_.at(req);
+        item.attempted = true;
+        item.last_attempt_ms = millis();
+      }
+
       this->prepare_request_frame_(req.c_str());
       ESP_LOGI(TAG, "Sending request %s (%u bytes payload)", req.c_str(), this->tx_data_remaining_);
       this->send_next_fragment_();
@@ -301,12 +395,21 @@ void EnergomeraBleComponent::loop() {
 
         auto range = sensors_.equal_range(req);
         for (auto it = range.first; it != range.second; ++it) {
-          if (!it->second->is_failed())
+          if (this->scheduled_polling_) {
+            it->second->reset();
+
+            if (set_sensor_value_(it->second, vals)) {
+              it->second->publish();
+              this->error_states = 0;
+            }
+          } else if (!it->second->is_failed()) {
             set_sensor_value_(it->second, vals);
+          }
         }
       } while (0);
 
-      this->request_iter = this->sensors_.upper_bound(this->request_iter->first);
+      if (!this->scheduled_polling_)
+        this->request_iter = this->sensors_.upper_bound(this->request_iter->first);
       this->rx_len_ = 0;
       SET_STATE(FsmState::PREPARING_COMMAND);
     } break;
@@ -567,6 +670,9 @@ void EnergomeraBleComponent::try_connect() {
   SET_STATE(FsmState::STARTING);
 
   if (!reuse_connection) {
+    for (auto &entry : this->schedule_)
+      entry.second.attempted = false;
+
     this->ch_handle_tx_ = 0;
     this->ch_handle_cccd_ = 0;
     memset(this->ch_handles_rx_, 0, sizeof(this->ch_handles_rx_));

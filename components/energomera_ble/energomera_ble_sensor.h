@@ -44,6 +44,14 @@ class EnergomeraBleSensorBase {
   void set_sub_index(const uint8_t sub_idx) { sub_idx_ = sub_idx; };
   uint8_t get_sub_index() const { return sub_idx_; };
 
+  void set_poll_interval(uint32_t interval) {
+    this->poll_interval_ = interval;
+  }
+
+  uint32_t get_poll_interval() const {
+    return this->poll_interval_;
+  }
+
   void reset() {
     has_value_ = false;
     tries_ = 0;
@@ -67,6 +75,7 @@ class EnergomeraBleSensorBase {
   uint8_t sub_idx_{0};
   bool has_value_{false};
   uint8_t tries_{0};
+  uint32_t poll_interval_{0};
 };
 
 #ifdef USE_SENSOR

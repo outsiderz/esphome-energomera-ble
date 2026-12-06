@@ -50,6 +50,10 @@ class EnergomeraBleComponent : public PollingComponent, public ble_client::BLECl
     this->persistent_connection_ = enabled;
   }
 
+  void set_scheduled_polling(bool enabled) {
+    this->scheduled_polling_ = enabled;
+  }
+
   void pause_for_ota();
   void resume_after_ota();
   void try_connect();
@@ -79,6 +83,18 @@ class EnergomeraBleComponent : public PollingComponent, public ble_client::BLECl
   FsmState state_{FsmState::NOT_INITIALIZED};
   bool persistent_connection_{false};
   bool ota_paused_{false};
+  bool scheduled_polling_{false};
+  uint32_t schedule_last_check_{0};
+
+  struct RequestSchedule {
+    uint32_t interval_ms{0};
+    uint32_t last_attempt_ms{0};
+    bool attempted{false};
+  };
+
+  std::map<std::string, RequestSchedule> schedule_;
+
+  bool select_due_request_();
   uint32_t state_started_at_{0};
   const char *state_to_string_(FsmState state) const;
   void set_state_(FsmState state);

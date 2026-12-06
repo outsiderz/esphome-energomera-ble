@@ -74,6 +74,7 @@ CONFIG_SCHEMA = cv.All(
             ),
             cv.Optional(CONF_TIME_ID): cv.use_id(time.RealTimeClock),
             cv.Optional("persistent_connection", default=False): cv.boolean,
+            cv.Optional("scheduled_polling", default=False): cv.boolean,
             cv.Required(CONF_PIN): cv.int_range(min=0,max=999999),
             cv.Optional(CONF_TRIES_TILL_REBOOT, default=60): cv.int_range(min=1, max=9999),
         }
@@ -99,6 +100,10 @@ async def to_code(config):
 
     cg.add(var.set_update_interval(config[CONF_UPDATE_INTERVAL]))
 
+    if config["scheduled_polling"] and not config["persistent_connection"]:
+        raise cv.Invalid("scheduled_polling requires persistent_connection")
+
+    cg.add(var.set_scheduled_polling(config["scheduled_polling"]))
     cg.add(var.set_persistent_connection(config["persistent_connection"]))
     cg.add(var.set_passkey(config[CONF_PIN]))
     cg.add(var.set_tries_till_reboot(config[CONF_TRIES_TILL_REBOOT]))
