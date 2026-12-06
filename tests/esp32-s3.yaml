@@ -1,0 +1,60 @@
+esphome:
+  name: energomera-ble-test
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+logger:
+  level: VERY_VERBOSE
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [energomera_ble]
+
+esp32_ble:
+  max_connections: 1
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: false
+    continuous: false
+
+ble_client:
+  - id: meter_ble
+    mac_address: "11:22:33:44:55:66"
+    auto_connect: false
+
+energomera_ble:
+  id: meter
+  ble_client_id: meter_ble
+  pin: 123456
+  update_interval: 60s
+  signal_strength:
+    name: Meter RSSI
+
+sensor:
+  - platform: energomera_ble
+    name: Voltage L1
+    request: VOLTA()
+    index: 1
+    unit_of_measurement: V
+    device_class: voltage
+    state_class: measurement
+
+  - platform: energomera_ble
+    name: Energy T1
+    request: EMD01(0.0,1)
+    index: 1
+    sub_index: 2
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total_increasing
+
+text_sensor:
+  - platform: energomera_ble
+    name: Meter serial number
+    request: SNUMB()
