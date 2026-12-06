@@ -546,8 +546,9 @@ void EnergomeraBleComponent::try_connect() {
 
 void EnergomeraBleComponent::send_next_fragment_() {
   this->run_in_ble_thread_([this]() {
-    // this->flags_.tx_error = ;
-    this->ble_send_next_fragment_();
+    if (!this->ble_send_next_fragment_()) {
+      this->ble_set_error_();
+    }
   });
 }
 
@@ -960,8 +961,9 @@ void EnergomeraBleComponent::gap_event_handler(esp_gap_ble_cb_event_t event, esp
 
       this->rssi_ = param->read_rssi_cmpl.rssi;
       if (this->ble_defer_fn_ != nullptr) {
-        this->ble_defer_fn_();
+        auto fn = this->ble_defer_fn_;
         this->ble_defer_fn_ = nullptr;
+        fn();
       }
     }
     default:
