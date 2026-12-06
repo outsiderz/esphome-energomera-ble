@@ -512,6 +512,10 @@ void EnergomeraBleComponent::try_connect() {
   this->rx_current_fragment_ = 0;
   this->flags_.raw = 0;
 
+  for (auto &entry : this->sensors_) {
+    entry.second->reset();
+  }
+
   this->request_iter = this->sensors_.begin();
   this->sensor_iter = this->sensors_.begin();
 
@@ -729,6 +733,7 @@ void EnergomeraBleComponent::ble_request_next_fragment_() {
     for (size_t i = 0; i < this->rx_len_; i++) {
       this->rx_buffer_[i] = this->rx_buffer_[i] & 0x7F;
     }
+    this->rx_buffer_[this->rx_len_] = '\0';
     ESP_LOGV(TAG, "RX: %s", format_frame_pretty(this->rx_buffer_, this->rx_len_).c_str());
     this->log_hex_("RX", this->rx_buffer_, this->rx_len_);
     return;
@@ -757,8 +762,11 @@ void EnergomeraBleComponent::ble_read_fragment_(const esp_ble_gattc_cb_param_t::
     return;
   }
 
-  if (this->rx_len_ + param.value_len > RX_BUFFER_SIZE)
+  if (this->rx_len_ + param.value_len >= RX_BUFFER_SIZE) {
+    ESP_LOGE(TAG, "BLE response buffer overflow");
+    SET_STATE(FsmState::ERROR);
     return;
+  }
 
   memcpy(this->rx_buffer_ + this->rx_len_, param.value, param.value_len);
   this->rx_len_ += param.value_len;
