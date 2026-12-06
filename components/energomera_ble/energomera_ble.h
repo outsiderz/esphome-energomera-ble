@@ -9,6 +9,7 @@
 
 #include <esp_gattc_api.h>
 
+#include <cmath>
 #include <array>
 #include <map>
 #include <string>
@@ -54,6 +55,22 @@ class EnergomeraBleComponent : public PollingComponent, public ble_client::BLECl
     this->scheduled_polling_ = enabled;
   }
 
+  float diag_connections() const { return diag_connections_; }
+  float diag_disconnects() const { return diag_disconnects_; }
+  float diag_success() const { return diag_success_; }
+  float diag_failed() const { return diag_failed_; }
+  float diag_max_ms() const { return diag_success_ ? diag_max_ms_ : NAN; }
+
+  float diag_success_rate() const;
+  float diag_average_ms() const;
+  float diag_age_seconds() const;
+  float diag_connection_seconds() const;
+  float diag_heap_free() const;
+  float diag_heap_min() const;
+  float diag_heap_largest() const;
+  std::string diag_ble_state() const;
+  std::string diag_reset_reason() const;
+
   void pause_for_ota();
   void resume_after_ota();
   void try_connect();
@@ -85,6 +102,27 @@ class EnergomeraBleComponent : public PollingComponent, public ble_client::BLECl
   bool ota_paused_{false};
   bool scheduled_polling_{false};
   uint32_t schedule_last_check_{0};
+
+  uint32_t diag_connections_{0};
+  uint32_t diag_disconnects_{0};
+  uint32_t diag_success_{0};
+  uint32_t diag_failed_{0};
+  uint32_t diag_max_ms_{0};
+  uint64_t diag_sum_ms_{0};
+
+  uint32_t diag_started_ms_{0};
+  uint32_t diag_last_success_ms_{0};
+  uint32_t diag_connected_ms_{0};
+  bool diag_pending_{false};
+  bool diag_ready_{false};
+
+  bool retry_wait_{false};
+  uint32_t retry_since_{0};
+  uint32_t retry_delay_{2000};
+  uint8_t retry_attempts_{0};
+
+  void diag_finish_request_(bool success);
+  void schedule_reconnect_();
 
   struct RequestSchedule {
     uint32_t interval_ms{0};

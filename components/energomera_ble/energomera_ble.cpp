@@ -15,6 +15,7 @@
 
 #include <esp_gatt_defs.h>
 #include <esp_heap_caps.h>
+#include <esp_system.h>
 
 #define SET_STATE(st) \
   { \
@@ -170,6 +171,128 @@ void EnergomeraBleComponent::setup() {
   ESP_LOGI(TAG, "Energomera BLE setup complete.");
 }
 
+void EnergomeraBleComponent::diag_finish_request_(bool success) {
+  if (!this->diag_pending_)
+    return;
+
+  this->diag_pending_ = false;
+  const uint32_t now = millis();
+
+  if (success) {
+    const uint32_t elapsed = now - this->diag_started_ms_;
+    ++this->diag_success_;
+    this->diag_sum_ms_ += elapsed;
+    this->diag_max_ms_ = std::max(this->diag_max_ms_, elapsed);
+    this->diag_last_success_ms_ = now;
+    this->retry_attempts_ = 0;
+  } else {
+    ++this->diag_failed_;
+  }
+}
+
+void EnergomeraBleComponent::schedule_reconnect_() {
+  if (!this->scheduled_polling_ || this->ota_paused_ ||
+      this->retry_wait_)
+    return;
+
+  const uint8_t exponent = this->retry_attempts_ > 0
+      ? std::min<uint8_t>(this->retry_attempts_ - 1, 4)
+      : 0;
+
+  this->retry_delay_ = std::min<uint32_t>(
+      30000U, 2000U << exponent);
+
+  this->retry_since_ = millis();
+  this->retry_wait_ = true;
+
+  ESP_LOGI(TAG, "BLE retry delay: %lu ms",
+           static_cast<unsigned long>(this->retry_delay_));
+}
+
+float EnergomeraBleComponent::diag_success_rate() const {
+  const uint64_t total =
+      uint64_t(this->diag_success_) + this->diag_failed_;
+
+  return total
+      ? 100.0 * this->diag_success_ / total
+      : NAN;
+}
+
+float EnergomeraBleComponent::diag_average_ms() const {
+  return this->diag_success_
+      ? double(this->diag_sum_ms_) / this->diag_success_
+      : NAN;
+}
+
+float EnergomeraBleComponent::diag_age_seconds() const {
+  if (!this->diag_success_)
+    return NAN;
+
+  return (millis() - this->diag_last_success_ms_) / 1000.0f;
+}
+
+float EnergomeraBleComponent::diag_connection_seconds() const {
+  if (!this->diag_ready_ || !this->parent_->connected())
+    return 0;
+
+  return (millis() - this->diag_connected_ms_) / 1000.0f;
+}
+
+float EnergomeraBleComponent::diag_heap_free() const {
+  return heap_caps_get_free_size(
+      MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+float EnergomeraBleComponent::diag_heap_min() const {
+  return heap_caps_get_minimum_free_size(
+      MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+float EnergomeraBleComponent::diag_heap_largest() const {
+  return heap_caps_get_largest_free_block(
+      MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+std::string EnergomeraBleComponent::diag_ble_state() const {
+  if (this->ota_paused_)
+    return "Пауза OTA";
+
+  if (this->parent_ == nullptr)
+    return "Нет BLE-клиента";
+
+  if (this->state_ == FsmState::NOT_INITIALIZED)
+    return "Инициализация";
+
+  if (this->parent_->connected() &&
+      this->flags_.notifications_enabled)
+    return "Подключено";
+
+  if (this->state_ == FsmState::STARTING)
+    return "Подключение";
+
+  if (this->retry_wait_)
+    return "Ожидание переподключения";
+
+  return "Отключено";
+}
+
+std::string EnergomeraBleComponent::diag_reset_reason() const {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "Включение питания";
+    case ESP_RST_SW: return "Программная перезагрузка";
+    case ESP_RST_PANIC: return "Критическая ошибка";
+    case ESP_RST_INT_WDT: return "Interrupt watchdog";
+    case ESP_RST_TASK_WDT: return "Task watchdog";
+    case ESP_RST_WDT: return "Watchdog";
+    case ESP_RST_DEEPSLEEP: return "Выход из Deep Sleep";
+    case ESP_RST_BROWNOUT: return "Просадка питания";
+    case ESP_RST_EXT: return "Внешний сброс";
+    default:
+      return "Код " + std::to_string(
+          static_cast<int>(esp_reset_reason()));
+  }
+}
+
 void EnergomeraBleComponent::update() {
   if (this->ota_paused_)
     return;
@@ -182,8 +305,7 @@ void EnergomeraBleComponent::update() {
       return;
     }
 
-    if (this->state_ != FsmState::IDLE)
-      return;
+    return;
   }
 
   this->try_connect();
@@ -301,11 +423,19 @@ void EnergomeraBleComponent::loop() {
 
         if (this->select_due_request_())
           SET_STATE(FsmState::PREPARING_COMMAND);
+      } else if (this->scheduled_polling_ &&
+                 this->parent_->state() == espbt::ClientState::IDLE) {
+        this->try_connect();
       }
     } break;
 
     case FsmState::STARTING: {
       if (this->flags_.notifications_enabled) {
+        if (this->scheduled_polling_ && !this->diag_ready_) {
+          this->diag_ready_ = true;
+          this->diag_connected_ms_ = millis();
+          ++this->diag_connections_;
+        }
         SET_STATE(FsmState::PREPARING_COMMAND);
       }
     } break;
@@ -340,6 +470,8 @@ void EnergomeraBleComponent::loop() {
         auto &item = this->schedule_.at(req);
         item.attempted = true;
         item.last_attempt_ms = millis();
+        this->diag_started_ms_ = item.last_attempt_ms;
+        this->diag_pending_ = true;
       }
 
       this->prepare_request_frame_(req.c_str());
@@ -363,6 +495,7 @@ void EnergomeraBleComponent::loop() {
     } break;
 
     case FsmState::GOT_RESPONSE: {
+      bool response_ok = false;
       do {
         if (this->rx_len_ == 0)
           break;
@@ -394,6 +527,7 @@ void EnergomeraBleComponent::loop() {
         }
 
         auto range = sensors_.equal_range(req);
+        response_ok = true;
         for (auto it = range.first; it != range.second; ++it) {
           if (this->scheduled_polling_) {
             it->second->reset();
@@ -401,12 +535,17 @@ void EnergomeraBleComponent::loop() {
             if (set_sensor_value_(it->second, vals)) {
               it->second->publish();
               this->error_states = 0;
+            } else {
+              response_ok = false;
             }
           } else if (!it->second->is_failed()) {
             set_sensor_value_(it->second, vals);
           }
         }
       } while (0);
+
+      if (this->scheduled_polling_)
+        this->diag_finish_request_(response_ok);
 
       if (!this->scheduled_polling_)
         this->request_iter = this->sensors_.upper_bound(this->request_iter->first);
@@ -631,6 +770,8 @@ void EnergomeraBleComponent::remove_bonding() {
 void EnergomeraBleComponent::pause_for_ota() {
   ESP_LOGI(TAG, "Pausing meter polling for OTA");
   this->ota_paused_ = true;
+  this->diag_pending_ = false;
+  this->retry_wait_ = false;
   this->ble_defer_fn_ = nullptr;
   this->flags_.raw = 0;
   SET_STATE(FsmState::IDLE);
@@ -663,6 +804,17 @@ void EnergomeraBleComponent::try_connect() {
     if (this->parent_->connected())
       this->parent_->disconnect();
     return;
+  }
+
+  if (this->scheduled_polling_ && !reuse_connection) {
+    if (this->retry_wait_ &&
+        millis() - this->retry_since_ < this->retry_delay_)
+      return;
+
+    this->retry_wait_ = false;
+
+    if (this->retry_attempts_ < 5)
+      ++this->retry_attempts_;
   }
 
   ESP_LOGI(TAG, "Initiating data collection from Energomera BLE device");
@@ -1048,7 +1200,6 @@ void EnergomeraBleComponent::gattc_event_handler(esp_gattc_cb_event_t event, esp
         break;
 
       ESP_LOGV(TAG, "Notification received (handle = 0x%04X, len = %u)", param->notify.handle, param->notify.value_len);
-      this->rx_fragments_expected_ = param->notify.value[0];
 
       if (!param->notify.is_notify)
         break;
@@ -1067,6 +1218,18 @@ void EnergomeraBleComponent::gattc_event_handler(esp_gattc_cb_event_t event, esp
     case ESP_GATTC_DISCONNECT_EVT: {
       if (!this->parent_->check_addr(param->disconnect.remote_bda))
         break;
+
+      if (this->scheduled_polling_) {
+        if (!this->ota_paused_) {
+          this->diag_finish_request_(false);
+
+          if (this->diag_ready_)
+            ++this->diag_disconnects_;
+
+          this->schedule_reconnect_();
+        }
+        this->diag_ready_ = false;
+      }
 
       if (param->disconnect.reason == 0x16) {
         ESP_LOGVV(TAG, "GATT client disconnected: reason=0x%02X", param->disconnect.reason);
@@ -1108,7 +1271,7 @@ void EnergomeraBleComponent::gap_event_handler(esp_gap_ble_cb_event_t event, esp
         break;
       }
       this->flags_.pin_code_was_requested = true;
-      ESP_LOGV(TAG, "Supplying PIN %06lu", (unsigned long) this->passkey_);
+      ESP_LOGV(TAG, "Supplying configured PIN");
       esp_ble_passkey_reply(param->ble_security.ble_req.bd_addr, true, this->passkey_);
       break;
 
@@ -1183,6 +1346,14 @@ const char *EnergomeraBleComponent::state_to_string_(FsmState state) const {
 }
 
 void EnergomeraBleComponent::set_state_(FsmState state) {
+  if (this->scheduled_polling_ &&
+      state == FsmState::ERROR &&
+      this->state_ != FsmState::ERROR &&
+      !this->ota_paused_) {
+    this->diag_finish_request_(false);
+    this->schedule_reconnect_();
+  }
+
   ESP_LOGV(TAG, "State change: %s -> %s", state_to_string_(this->state_), state_to_string_(state));
   this->state_ = state;
   this->state_started_at_ = millis();
